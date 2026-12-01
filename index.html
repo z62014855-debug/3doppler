@@ -1,0 +1,433 @@
+
+<!DOCTYPE html>
+<html lang="ko">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>3D Doppler Effect Simulator</title>
+<style>
+*{box-sizing:border-box}
+body{margin:0;padding:20px;background:#101827;color:#edf3ff;font-family:Arial,sans-serif}
+h1{text-align:center;font-size:25px}
+.sub{text-align:center;color:#aabbd1}
+.layout{max-width:1350px;margin:20px auto;display:grid;grid-template-columns:1.4fr 1fr;gap:18px}
+.panel{background:#1b2940;border:1px solid #3a4c67;border-radius:14px;padding:16px;min-width:0}
+canvas{display:block;width:100%;height:540px;background:#0a1424;border-radius:10px}
+h2{font-size:18px}
+h3{font-size:14px;color:#a9cfff;margin-bottom:8px}
+.control{margin:10px 0}
+.control label{display:flex;justify-content:space-between;font-size:13px;gap:8px}
+input[type=range]{width:100%;accent-color:#63aaff}
+input[type=number]{width:75px;background:#101827;color:white;border:1px solid #60728d;border-radius:5px;padding:5px}
+button{background:#347de0;color:white;border:0;padding:10px 15px;border-radius:7px;cursor:pointer;margin:5px 3px}
+.result{background:#101827;padding:14px;border-radius:10px;margin-top:15px}
+.value{font-size:29px;color:#75bdff;font-weight:bold;margin:8px 0}
+.small{font-size:12px;color:#a8b8ce;line-height:1.7}
+.legend{display:flex;gap:14px;flex-wrap:wrap;font-size:12px;margin:10px 0}
+.dot{display:inline-block;width:9px;height:9px;border-radius:50%;margin-right:4px}
+.axis{font-weight:bold}
+@media(max-width:850px){.layout{grid-template-columns:1fr}canvas{height:430px}}
+</style>
+</head>
+<body>
+
+<h1>3차원 도플러 효과 시뮬레이터</h1>
+<p class="sub">3D 공간에서 음원과 관찰자의 운동에 따른 관측 진동수</p>
+
+<div class="layout">
+<div class="panel">
+<h2>3차원 좌표 공간</h2>
+<canvas id="scene"></canvas>
+
+<div class="legend">
+<span><span class="dot" style="background:#ff5555"></span>음원</span>
+<span><span class="dot" style="background:#42a5ff"></span>관찰자</span>
+<span class="axis" style="color:#ff6868">X축</span>
+<span class="axis" style="color:#55df9b">Y축</span>
+<span class="axis" style="color:#65aaff">Z축</span>
+</div>
+<button id="pause">일시정지</button>
+<button onclick="reset()">초기화</button>
+<button onclick="cameraReset()">시점 초기화</button>
+<p class="small">마우스 드래그: 3D 시점 회전 / 휠: 확대 및 축소</p>
+</div>
+
+<div class="panel">
+<h2>음원 설정</h2>
+<div id="sourceControls"></div>
+
+<h2>관찰자 설정</h2>
+<div id="observerControls"></div>
+
+<h2>음원 진동수</h2>
+<div class="control">
+<label>방출 진동수 <b id="freqLabel">500 Hz</b></label>
+<input id="freq" type="range" min="50" max="3000" value="500">
+</div>
+
+<div class="result">
+<div class="small">관찰자가 듣는 진동수</div>
+<div class="value" id="observed">500 Hz</div>
+<div id="state">계산 중</div>
+<hr>
+<div>음속: <b>340 m/s (고정)</b></div>
+<div>음원 속력: <b id="sourceSpeed">10 m/s</b></div>
+<div>관찰자 속력: <b id="observerSpeed">10 m/s</b></div>
+<div>음원 방출 진동수: <b id="emitted">500 Hz</b></div>
+<div class="small" id="radial"></div>
+<div class="small" id="geometry"></div>
+</div>
+</div>
+</div>
+
+<script>
+const c=340;
+const canvas=document.getElementById("scene");
+const ctx=canvas.getContext("2d");
+
+let running=true;
+let time=0;
+
+const initial={
+ S:{p:[-30,0,0],v:[10,0,0]},
+ O:{p:[30,0,0],v:[-10,0,0]}
+};
+const S={p:[...initial.S.p],v:[...initial.S.v]};
+const O={p:[...initial.O.p],v:[...initial.O.v]};
+
+let yaw=-Math.PI/4;
+let pitch=0.42;
+let zoom=1;
+let dragging=false,lastX=0,lastY=0;
+
+function makeControls(name,obj){
+ const root=document.getElementById(name+"Controls");
+ const axes=["X","Y","Z"];
+
+ axes.forEach((axis,i)=>{
+  const section=document.createElement("div");
+  section.innerHTML=`<h3>${axis}축</h3>`;
+
+  ["p","v"].forEach(key=>{
+   const isPos=key==="p";
+   const id=name+key+i;
+   const div=document.createElement("div");
+   div.className="control";
+
+   const min=isPos?-100:-150;
+   const max=isPos?100:150;
+
+   div.innerHTML=`
+    <label>
+     ${axis}축 ${isPos?"위치 (m)":"속도 (m/s)"}
+     <input type="number" id="${id}n" min="${min}" max="${max}"
+       value="${obj[key][i]}">
+    </label>
+    <input type="range" id="${id}" min="${min}" max="${max}"
+      step="1" value="${obj[key][i]}">
+   `;
+   section.appendChild(div);
+
+   const slider=div.querySelector('input[type=range]');
+   const number=div.querySelector('input[type=number]');
+
+   function set(v){
+    v=Math.max(min,Math.min(max,Number(v)||0));
+    obj[key][i]=v;
+    slider.value=v;
+    number.value=v;
+   }
+   slider.oninput=()=>set(slider.value);
+   number.onchange=()=>set(number.value);
+  });
+
+  root.appendChild(section);
+ });
+}
+
+makeControls("source",S);
+makeControls("observer",O);
+
+const freq=document.getElementById("freq");
+freq.oninput=()=>{
+ document.getElementById("freqLabel").textContent=freq.value+" Hz";
+};
+
+function add(a,b){return a.map((v,i)=>v+b[i])}
+function sub(a,b){return a.map((v,i)=>v-b[i])}
+function mul(a,k){return a.map(v=>v*k)}
+function dot(a,b){return a.reduce((s,v,i)=>s+v*b[i],0)}
+function length(a){return Math.sqrt(dot(a,a))}
+function unit(a){return mul(a,1/length(a))}
+function pos(obj){return add(obj.p,mul(obj.v,time))}
+function speed(obj){return length(obj.v)}
+
+function calculate(){
+ const sp=pos(S);
+ const op=pos(O);
+
+ // 현재 관찰자 위치와 현재 음원 위치 사이의 벡터
+ const r=sub(op,sp);
+
+ // 음파가 방출된 시점까지의 시간 지연 tau 계산
+ // |r + vs*tau| = c*tau
+ const A=dot(S.v,S.v)-c*c;
+ const B=2*dot(r,S.v);
+ const C=dot(r,r);
+ const D=B*B-4*A*C;
+
+ if(D<0)return null;
+
+ const roots=[
+  (-B+Math.sqrt(D))/(2*A),
+  (-B-Math.sqrt(D))/(2*A)
+ ].filter(t=>t>0 && Number.isFinite(t));
+
+ if(!roots.length)return null;
+
+ const tau=Math.min(...roots);
+
+ // 음파를 방출한 순간의 음원 위치
+ const emission=sub(sp,mul(S.v,tau));
+
+ // 음파의 진행 방향 단위벡터
+ const n=unit(sub(op,emission));
+
+ // 진행 방향에 대한 속도 성분
+ const vsRadial=dot(S.v,n);
+ const voRadial=dot(O.v,n);
+
+ // 관측 진동수
+ const denominator=c-vsRadial;
+ const numerator=c-voRadial;
+
+ if(denominator<=0 || numerator<=0)return null;
+
+ const f=Number(freq.value)*numerator/denominator;
+
+ return {f,tau,n,vsRadial,voRadial,sp,op,emission};
+}
+
+// 3D -> 2D 투영
+function project(p){
+ const cy=Math.cos(yaw),sy=Math.sin(yaw);
+ const cp=Math.cos(pitch),ss=Math.sin(pitch);
+
+ const x=p[0]*cy-p[1]*sy;
+ const depth=p[0]*sy+p[1]*cy;
+ const y=depth*ss+p[2]*cp;
+
+ const scale=Math.min(canvas.clientWidth,canvas.clientHeight)*0.0075*zoom;
+
+ return [
+  canvas.clientWidth/2+x*scale,
+  canvas.clientHeight/2-y*scale
+ ];
+}
+
+function line3(a,b,color,width=1){
+ const A=project(a),B=project(b);
+ ctx.beginPath();
+ ctx.moveTo(...A);
+ ctx.lineTo(...B);
+ ctx.strokeStyle=color;
+ ctx.lineWidth=width;
+ ctx.stroke();
+}
+
+function arrow(a,b,color){
+ line3(a,b,color,2.5);
+ const A=project(a),B=project(b);
+ const angle=Math.atan2(B[1]-A[1],B[0]-A[0]);
+ ctx.fillStyle=color;
+ ctx.beginPath();
+ ctx.moveTo(B[0],B[1]);
+ ctx.lineTo(B[0]-9*Math.cos(angle-.4),B[1]-9*Math.sin(angle-.4));
+ ctx.lineTo(B[0]-9*Math.cos(angle+.4),B[1]-9*Math.sin(angle+.4));
+ ctx.closePath();
+ ctx.fill();
+}
+
+function drawAxes(){
+ const L=65;
+
+ // 바닥 격자 (XY 평면)
+ for(let i=-60;i<=60;i+=10){
+  line3([i,-60,0],[i,60,0],"#263a52",0.7);
+  line3([-60,i,0],[60,i,0],"#263a52",0.7);
+ }
+
+ // XYZ 축
+ arrow([-L,0,0],[L,0,0],"#ff6262");
+ arrow([0,-L,0],[0,L,0],"#55df9b");
+ arrow([0,0,-L],[0,0,L],"#65aaff");
+
+ // 축 눈금과 숫자
+ for(let i=-60;i<=60;i+=20){
+  if(i===0)continue;
+
+  [[i,0,0,"#ff7777"],[0,i,0,"#55df9b"],[0,0,i,"#65aaff"]]
+  .forEach(([x,y,z,color])=>{
+   const p=project([x,y,z]);
+   ctx.fillStyle=color;
+   ctx.font="11px Arial";
+   ctx.fillText(i,p[0]+4,p[1]-4);
+  });
+ }
+
+ const labels=[
+  [[L+5,0,0],"X축","#ff7777"],
+  [[0,L+5,0],"Y축","#55df9b"],
+  [[0,0,L+5],"Z축","#65aaff"]
+ ];
+
+ labels.forEach(([p,t,color])=>{
+  const q=project(p);
+  ctx.fillStyle=color;
+  ctx.font="bold 16px Arial";
+  ctx.fillText(t,q[0]+5,q[1]-5);
+ });
+
+ const origin=project([0,0,0]);
+ ctx.fillStyle="white";
+ ctx.beginPath();
+ ctx.arc(origin[0],origin[1],3,0,Math.PI*2);
+ ctx.fill();
+ ctx.fillText("O",origin[0]+7,origin[1]+14);
+}
+
+function sphere(p,color,label){
+ const q=project(p);
+ ctx.beginPath();
+ ctx.arc(q[0],q[1],9,0,Math.PI*2);
+ ctx.fillStyle=color;
+ ctx.fill();
+ ctx.strokeStyle="white";
+ ctx.lineWidth=1;
+ ctx.stroke();
+
+ ctx.fillStyle="white";
+ ctx.font="bold 13px Arial";
+ ctx.fillText(label,q[0]+13,q[1]-12);
+}
+
+function draw(){
+ const w=canvas.clientWidth;
+ const h=canvas.clientHeight;
+ const dpr=window.devicePixelRatio||1;
+
+ if(canvas.width!==Math.round(w*dpr)||
+    canvas.height!==Math.round(h*dpr)){
+  canvas.width=Math.round(w*dpr);
+  canvas.height=Math.round(h*dpr);
+ }
+
+ ctx.setTransform(dpr,0,0,dpr,0,0);
+ ctx.clearRect(0,0,w,h);
+
+ drawAxes();
+
+ const sp=pos(S);
+ const op=pos(O);
+
+ // 시선 방향
+ line3(sp,op,"#a5b5cc",1.5);
+
+ // 속도 벡터: 크기가 너무 커지지 않도록 축척
+ arrow(sp,add(sp,mul(S.v,0.18)),"#ff7777");
+ arrow(op,add(op,mul(O.v,0.18)),"#64b8ff");
+
+ sphere(sp,"#ff5353","음원");
+ sphere(op,"#399bff","관찰자");
+}
+
+function update(){
+ if(running)time+=0.02;
+
+ const result=calculate();
+
+ if(result){
+  document.getElementById("observed").textContent=
+   Math.round(result.f)+" Hz";
+
+  const f0=Number(freq.value);
+  document.getElementById("state").textContent=
+   result.f>f0+0.01?"관측 진동수 증가":
+   result.f<f0-0.01?"관측 진동수 감소":"관측 진동수 동일";
+
+  document.getElementById("radial").textContent=
+   "음원 방사방향 속도 성분: "+result.vsRadial.toFixed(2)+
+   " m/s | 관찰자 속도 성분: "+result.voRadial.toFixed(2)+" m/s";
+
+  document.getElementById("geometry").textContent=
+   "음파 전달 지연시간: "+result.tau.toFixed(3)+" s";
+ }else{
+  document.getElementById("observed").textContent="계산 불가";
+  document.getElementById("state").textContent=
+   "현재 설정에서 유효한 음파 전달 해가 없습니다.";
+ }
+
+ document.getElementById("sourceSpeed").textContent=speed(S).toFixed(2)+" m/s";
+ document.getElementById("observerSpeed").textContent=speed(O).toFixed(2)+" m/s";
+ document.getElementById("emitted").textContent=freq.value+" Hz";
+
+ draw();
+ requestAnimationFrame(update);
+}
+
+function syncControls(name,obj){
+ ["p","v"].forEach(key=>{
+  for(let i=0;i<3;i++){
+   const id=name+key+i;
+   document.getElementById(id).value=obj[key][i];
+   document.getElementById(id+"n").value=obj[key][i];
+  }
+ });
+}
+
+function reset(){
+ time=0;
+ S.p=[...initial.S.p];S.v=[...initial.S.v];
+ O.p=[...initial.O.p];O.v=[...initial.O.v];
+ syncControls("source",S);
+ syncControls("observer",O);
+ cameraReset();
+}
+
+function cameraReset(){
+ yaw=-Math.PI/4;
+ pitch=0.42;
+ zoom=1;
+}
+
+canvas.addEventListener("pointerdown",e=>{
+ dragging=true;
+ lastX=e.clientX;
+ lastY=e.clientY;
+ canvas.setPointerCapture(e.pointerId);
+});
+canvas.addEventListener("pointermove",e=>{
+ if(!dragging)return;
+ yaw+=(e.clientX-lastX)*0.008;
+ pitch=Math.max(-1.3,Math.min(1.3,
+  pitch+(e.clientY-lastY)*0.008));
+ lastX=e.clientX;
+ lastY=e.clientY;
+});
+canvas.addEventListener("pointerup",()=>dragging=false);
+canvas.addEventListener("pointercancel",()=>dragging=false);
+canvas.addEventListener("wheel",e=>{
+ e.preventDefault();
+ zoom=Math.max(0.4,Math.min(3,zoom*(e.deltaY>0?0.9:1.1)));
+},{passive:false});
+
+document.getElementById("pause").onclick=()=>{
+ running=!running;
+ document.getElementById("pause").textContent=
+  running?"일시정지":"재생";
+};
+
+update();
+</script>
+</body>
+</html>
